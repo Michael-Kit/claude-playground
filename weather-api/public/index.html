@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="uk">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Погода</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <main class="card">
+      <header class="top">
+        <h1 data-i18n="title">Погода зараз</h1>
+        <div class="lang" role="group" aria-label="Мова / Language">
+          <button type="button" data-lang="uk" aria-pressed="true">УКР</button>
+          <button type="button" data-lang="en" aria-pressed="false">EN</button>
+        </div>
+      </header>
+
+      <form id="search" class="search">
+        <label for="city" data-i18n="cityLabel">Місто</label>
+        <div class="row">
+          <input id="city" name="city" type="text" autocomplete="off" required
+                 data-i18n-placeholder="cityPlaceholder" placeholder="Наприклад, Київ" />
+          <button type="submit" data-i18n="submit">Показати</button>
+        </div>
+      </form>
+
+      <section id="result" class="result" aria-live="polite">
+        <p id="temperature" class="temperature" hidden></p>
+        <p id="place" class="place" hidden></p>
+        <p id="observed" class="observed" hidden></p>
+        <p id="message" class="message" hidden></p>
+      </section>
+    </main>
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>
