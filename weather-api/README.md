@@ -2,6 +2,8 @@
 
 Current weather by city name. Express 5 + TypeScript, data from [Open-Meteo](https://open-meteo.com/) (no API key).
 Includes a small web page at `/` (Ukrainian by default, English switch).
+The page calls Open-Meteo from the browser (`public/weather.js`, a copy of `src/openMeteo.ts`), so it also works as static files:
+it is published on GitHub Pages at https://michael-kit.github.io/claude-playground/.
 
 ## Run
 

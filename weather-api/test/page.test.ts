@@ -1,7 +1,7 @@
 /**
  * Tests public/app.js against a minimal fake DOM (no browser, no jsdom).
- * Each test controls when every fetch response and its JSON body resolve,
- * to reproduce the order of events that caused stale results.
+ * getWeather from public/weather.js is replaced, and each test controls when
+ * every call resolves, to reproduce the order of events that caused stale results.
  */
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -36,26 +36,20 @@ class FakeElement {
   }
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => (resolve = r));
-  return { promise, resolve };
-}
-
-interface PendingFetch {
-  url: string;
-  /** Resolves fetch() with the status; the JSON body stays pending. */
-  sendHeaders(status: number): Promise<void>;
-  /** Resolves the JSON body. */
-  sendBody(body: unknown): Promise<void>;
-  /** Both, one after the other. */
-  respond(status: number, body: unknown): Promise<void>;
+interface PendingCall {
+  city: string;
+  lang: string;
+  /** Resolves getWeather() with a result (null: city not found). */
+  resolve(result: unknown): Promise<void>;
+  /** Rejects getWeather() with an error. */
+  reject(error: unknown): Promise<void>;
 }
 
 let ids: Record<string, FakeElement>;
 let langButtons: FakeElement[];
-let fetches: PendingFetch[];
+let calls: PendingCall[];
 let sky: string | undefined;
+let UpstreamError: new (message: string) => Error;
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -72,7 +66,7 @@ beforeEach(async () => {
     button.dataset.lang = lang;
     return button;
   });
-  fetches = [];
+  calls = [];
   sky = undefined;
   const storage = new Map<string, string>();
 
@@ -89,36 +83,37 @@ beforeEach(async () => {
     getElementById: (id: string) => ids[id],
     querySelectorAll: (selector: string) => (selector === "[data-lang]" ? langButtons : []),
   });
-  vi.stubGlobal(
-    "fetch",
-    vi.fn((url: string) => {
-      const response = deferred<unknown>();
-      const json = deferred<unknown>();
-      const pending: PendingFetch = {
-        url,
-        async sendHeaders(status) {
-          response.resolve({ ok: status < 400, status, json: () => json.promise });
-          await flush();
-        },
-        async sendBody(body) {
-          json.resolve(body);
-          await flush();
-        },
-        async respond(status, body) {
-          await pending.sendHeaders(status);
-          await pending.sendBody(body);
-        },
-      };
-      fetches.push(pending);
-      return response.promise;
-    }),
-  );
 
   vi.resetModules();
+  vi.doMock("../public/weather.js", async (importOriginal) => {
+    const original = await importOriginal<{ UpstreamError: typeof UpstreamError }>();
+    UpstreamError = original.UpstreamError;
+    return {
+      ...original,
+      getWeather: vi.fn(
+        (city: string, lang: string) =>
+          new Promise((resolve, reject) => {
+            calls.push({
+              city,
+              lang,
+              async resolve(result) {
+                resolve(result);
+                await flush();
+              },
+              async reject(error) {
+                reject(error);
+                await flush();
+              },
+            });
+          }),
+      ),
+    };
+  });
   await import(SCRIPT);
 });
 
 afterEach(() => {
+  vi.doUnmock("../public/weather.js");
   vi.unstubAllGlobals();
 });
 
@@ -140,11 +135,12 @@ const weather = (city: string, country: string, temperature: number) => ({
 describe("page script", () => {
   it("shows the weather of a search", async () => {
     search("Kyiv");
-    await fetches[0]!.respond(200, weather("Київ", "Україна", -2.3));
+    await calls[0]!.resolve(weather("Київ", "Україна", -2.3));
 
     expect(ids.place!.textContent).toBe("Київ, Україна");
     expect(ids.place!.hidden).toBe(false);
-    expect(fetches[0]!.url).toContain("lang=uk");
+    expect(calls[0]!.city).toBe("Kyiv");
+    expect(calls[0]!.lang).toBe("uk");
   });
 
   it("does not let an older response overwrite a newer one", async () => {
@@ -152,23 +148,11 @@ describe("page script", () => {
     search("Paris");
 
     // The newer request finishes first; the older one arrives later.
-    await fetches[1]!.respond(200, weather("Париж", "Франція", 12.6));
-    await fetches[0]!.respond(200, weather("Київ", "Україна", -2.3));
+    await calls[1]!.resolve(weather("Париж", "Франція", 12.6));
+    await calls[0]!.resolve(weather("Київ", "Україна", -2.3));
 
     expect(ids.place!.textContent).toBe("Париж, Франція");
     expect(ids.search!.submitButton!.disabled).toBe(false);
-  });
-
-  it("does not let an older body that resolves late overwrite a newer result", async () => {
-    search("Kyiv");
-    // The first response's headers arrive, its body is still downloading...
-    await fetches[0]!.sendHeaders(200);
-    // ...when a newer search starts and finishes.
-    search("Paris");
-    await fetches[1]!.respond(200, weather("Париж", "Франція", 12.6));
-    await fetches[0]!.sendBody(weather("Київ", "Україна", -2.3));
-
-    expect(ids.place!.textContent).toBe("Париж, Франція");
     // Background colour for 12.6 °C, between the 0 °C and 15 °C stops.
     expect(sky).toBe("rgb(32,181,179)");
   });
@@ -177,30 +161,44 @@ describe("page script", () => {
     search("Kyiv");
     clickLang("en");
 
-    expect(fetches).toHaveLength(2);
-    expect(fetches[1]!.url).toContain("lang=en");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.lang).toBe("en");
 
-    await fetches[1]!.respond(200, weather("Kyiv", "Ukraine", -2.3));
-    await fetches[0]!.respond(200, weather("Київ", "Україна", -2.3));
+    await calls[1]!.resolve(weather("Kyiv", "Ukraine", -2.3));
+    await calls[0]!.resolve(weather("Київ", "Україна", -2.3));
 
     expect(ids.place!.textContent).toBe("Kyiv, Ukraine");
   });
 
   it("refetches in the new language when switched after a result", async () => {
     search("Kyiv");
-    await fetches[0]!.respond(200, weather("Київ", "Україна", -2.3));
+    await calls[0]!.resolve(weather("Київ", "Україна", -2.3));
     clickLang("en");
-    await fetches[1]!.respond(200, weather("Kyiv", "Ukraine", -2.3));
+    await calls[1]!.resolve(weather("Kyiv", "Ukraine", -2.3));
 
     expect(ids.place!.textContent).toBe("Kyiv, Ukraine");
   });
 
   it("shows a localized message for an unknown city", async () => {
     search("Kyev");
-    await fetches[0]!.respond(404, { error: "City not found" });
+    await calls[0]!.resolve(null);
 
     expect(ids.message!.textContent).toBe("Місто не знайдено.");
     expect(ids.message!.hidden).toBe(false);
     expect(ids.place!.hidden).toBe(true);
+  });
+
+  it("shows a localized message when the weather service fails", async () => {
+    search("Kyiv");
+    await calls[0]!.reject(new UpstreamError("boom"));
+
+    expect(ids.message!.textContent).toBe("Сервіс погоди зараз недоступний. Спробуйте пізніше.");
+  });
+
+  it("shows a generic message on any other error", async () => {
+    search("Kyiv");
+    await calls[0]!.reject(new TypeError("bug"));
+
+    expect(ids.message!.textContent).toBe("Не вдалося отримати погоду. Спробуйте ще раз.");
   });
 });

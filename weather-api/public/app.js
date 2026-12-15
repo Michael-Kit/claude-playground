@@ -1,3 +1,5 @@
+import { getWeather, UpstreamError } from "./weather.js";
+
 const STRINGS = {
   uk: {
     pageTitle: "Погода",
@@ -119,16 +121,11 @@ async function load(city) {
   submit.textContent = STRINGS[lang].loading;
   let shown;
   try {
-    const params = new URLSearchParams({ city, lang });
-    const response = await fetch(`/weather?${params}`);
-    if (response.ok) {
-      shown = { kind: "weather", data: await response.json() };
-    } else {
-      const key = [400, 404, 502].includes(response.status) ? response.status : "error";
-      shown = { kind: "message", key };
-    }
-  } catch {
-    shown = { kind: "message", key: "error" };
+    // Open-Meteo is called from the browser, so the page needs no server.
+    const data = await getWeather(city, lang);
+    shown = data ? { kind: "weather", data } : { kind: "message", key: 404 };
+  } catch (error) {
+    shown = { kind: "message", key: error instanceof UpstreamError ? 502 : "error" };
   }
   // Only the latest request may change the page: checked after every await
   // above, so an older response finishing late cannot overwrite a newer one.
